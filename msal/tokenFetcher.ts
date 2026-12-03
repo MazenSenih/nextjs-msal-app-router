@@ -1,43 +1,53 @@
-import { PublicClientApplication } from "@azure/msal-browser";
-import { API_SCOPE } from "@/msal/authConfig";
+import { InteractionRequiredAuthError, type IPublicClientApplication } from "@azure/msal-browser";
+import { API_SCOPE } from "./authConfig";
+import { runInteractive } from "./interaction";
 
-export async function getCurrentToken(msalInstance: PublicClientApplication): Promise<string | null> {
-    const acquireAccessToken = async () => {
-        const activeAccount = msalInstance.getActiveAccount(); // This will only return a non-null value if you have logic somewhere else that calls the setActiveAccount API
-        const accounts = msalInstance.getAllAccounts();
+export interface TokenOptions {
+  scopes?: string[];
+  interaction?: "none" | "popup" | "redirect";
+}
 
-        if (!activeAccount && accounts.length === 0) {
-            /*
-            * User is not signed in. Throw error or wait for user to login.
-            * Do not attempt to log a user in outside of the context of MsalProvider
-            */
-            return null;
+// Share concurrent requests only when account, resource scopes, and interaction
+// policy match. Never reuse an API token for Graph or a different account.
+const pending = new WeakMap<IPublicClientApplication, Map<string, Promise<string | null>>>();
+
+export async function getCurrentToken(
+  instance: IPublicClientApplication,
+  { scopes = API_SCOPE ? [API_SCOPE] : [], interaction = "none" }: TokenOptions = {},
+): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  await instance.initialize();
+  const account = instance.getActiveAccount() ?? instance.getAllAccounts()[0];
+  if (!account) return null;
+  const normalizedScopes = [...new Set(scopes.map((scope) => scope.trim()).filter(Boolean))].sort();
+  if (!normalizedScopes.length) throw new Error("Configure a delegated API scope before requesting an API token.");
+
+  let requests = pending.get(instance);
+  if (!requests) {
+    requests = new Map();
+    pending.set(instance, requests);
+  }
+  const key = JSON.stringify([account.homeAccountId, account.localAccountId, account.tenantId, normalizedScopes, interaction]);
+  const existing = requests.get(key);
+  if (existing) return existing;
+
+  const request = { account, scopes: normalizedScopes };
+  const promise = (async () => {
+    try {
+      return (await instance.acquireTokenSilent(request)).accessToken;
+    } catch (error) {
+      if (!(error instanceof InteractionRequiredAuthError) || interaction === "none") throw error;
+      // Interaction must be explicitly requested by a button under MsalProvider.
+      // Do not clear the account cache or turn network failures into login loops.
+      return runInteractive(async () => {
+        if (interaction === "redirect") {
+          await instance.acquireTokenRedirect(request);
+          return null;
         }
-        const request = {
-            scopes: [API_SCOPE],
-            account: activeAccount || accounts[0]
-        };
-
-        try {
-            const authResult = await msalInstance.acquireTokenSilent(request);
-            return authResult.accessToken;
-        } catch (error) {
-            // If silent acquisition fails, try acquiring token through popup or redirect
-            try {
-                const authResult = await msalInstance.acquireTokenPopup(request);
-                return authResult.accessToken;
-            } catch (error) {
-                console.error("Error acquiring token:", error);
-                return null;
-            }
-        }
-    };
-
-    var token = null;
-
-    if (typeof window !== 'undefined') {
-        token = await acquireAccessToken();
+        return (await instance.acquireTokenPopup(request)).accessToken;
+      });
     }
-
-    return token;
+  })().finally(() => requests.delete(key));
+  requests.set(key, promise);
+  return promise;
 }

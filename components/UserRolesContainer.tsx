@@ -1,28 +1,31 @@
-'use client'
+"use client";
 
-import { getUserClaims, isUserAllowed } from "@/msal/userHelper";
-import { useEffect, useState } from "react";
+import { useAccount } from "@azure/msal-react";
+import type { ReactNode } from "react";
+import { getUserClaims } from "@/msal/userHelper";
 
-interface ContainerProps {
-    allowedRoles: string[];
-    children?: React.ReactNode;
+interface UserRolesContainerProps {
+  allowedRoles: string[];
+  mode?: "any" | "all";
+  children?: ReactNode;
+  fallback?: ReactNode;
 }
 
-export default function UserRolesContainer({ allowedRoles, children }: ContainerProps) {
-    const [showContent, setShowContent] = useState<boolean>(false);
-    useEffect(() => {
-        const claims = getUserClaims();
-        allowedRoles?.forEach(role => {
-            if (!isUserAllowed(role, null, claims)) {
-                setShowContent(false);
-                return;
-            }
+/** Controls presentation only. The API must enforce authorization independently. */
+export default function UserRolesContainer({
+  allowedRoles,
+  mode = "any",
+  children,
+  fallback = null,
+}: UserRolesContainerProps) {
+  const account = useAccount();
+  const roles = account ? getUserClaims(account) : [];
+  const requiredRoles = allowedRoles.filter((role) => role.trim().length > 0);
+  const allowed = account !== null && requiredRoles.length > 0 && (
+    mode === "all"
+      ? requiredRoles.every((role) => roles.includes(role))
+      : requiredRoles.some((role) => roles.includes(role))
+  );
 
-            setShowContent(true);
-        });
-    }, [allowedRoles])
-
-    return (
-        showContent && <> {children}</>
-    );
-};
+  return <>{allowed ? children : fallback}</>;
+}

@@ -1,57 +1,64 @@
-import { AuthenticationResult, EventType, PublicClientApplication } from "@azure/msal-browser";
-import { getCurrentToken } from "@/msal/tokenFetcher";
-import { msalConfig, loginRequest } from "@/msal/authConfig";
+"use client";
 
-export const msalInstance = new PublicClientApplication(msalConfig);
+import { EventType, PublicClientApplication, type AuthenticationResult } from "@azure/msal-browser";
+import { createMsalConfig, loginRequest } from "./authConfig";
+import { getCurrentToken, type TokenOptions } from "./tokenFetcher";
+import { runInteractive } from "./interaction";
 
-export function initializeMsal() {
-  console.log("=> msal initialization..");
-  // Account selection logic is app dependent. Adjust as needed for different use cases.
-  const accounts = msalInstance.getAllAccounts();
-  if (accounts.length > 0) {
-    msalInstance.setActiveAccount(accounts[0]);
-  }
+let instance: PublicClientApplication | undefined;
+let initialization: Promise<PublicClientApplication> | undefined;
 
-  msalInstance.addEventCallback(async (event) => {
-    if (event.eventType === EventType.LOGIN_SUCCESS && event.payload) {
-      const payload = event.payload as AuthenticationResult;
-      const account = payload.account;
-      msalInstance.setActiveAccount(account);
+export function getMsalInstance(): PublicClientApplication {
+  if (typeof window === "undefined") throw new Error("MSAL is only available in the browser.");
+  instance ??= new PublicClientApplication(createMsalConfig(window.location.origin));
+  return instance;
+}
+
+export function initializeMsal(): Promise<PublicClientApplication> {
+  if (initialization) return initialization;
+  const client = getMsalInstance();
+  initialization = client.initialize().then(() => {
+    // Register once for the lifetime of this browser instance, including Strict Mode.
+    client.addEventCallback((event) => {
+      if (event.eventType === EventType.LOGIN_SUCCESS && event.payload) {
+        client.setActiveAccount((event.payload as AuthenticationResult).account);
+      }
+    });
+    if (!client.getActiveAccount()) {
+      client.setActiveAccount(client.getAllAccounts()[0] ?? null);
+    }
+    // MsalProvider owns handleRedirectPromise and its interaction state.
+    return client;
+  }).catch((error: unknown) => {
+    initialization = undefined;
+    throw error;
+  });
+  return initialization;
+}
+
+// Call after the provider has settled (InteractionStatus.None).
+export async function getToken(options?: TokenOptions): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  return getCurrentToken(await initializeMsal(), options);
+}
+
+export async function handleLogin(loginType: "popup" | "redirect" = "redirect"): Promise<void> {
+  const client = await initializeMsal();
+  await runInteractive(async () => {
+    if (loginType === "popup") {
+      const result = await client.loginPopup(loginRequest);
+      client.setActiveAccount(result.account);
+    } else {
+      await client.loginRedirect(loginRequest);
     }
   });
 }
 
-export async function getToken() {
-  const authToken = await getCurrentToken(msalInstance);
-  console.log("AUTH TOKEN:", authToken);
-
-  return authToken;
+export async function handleLogout(logoutType: "popup" | "redirect" = "redirect"): Promise<void> {
+  const client = await initializeMsal();
+  const request = { account: client.getActiveAccount() };
+  await runInteractive(async () => {
+    if (logoutType === "popup") await client.logoutPopup(request);
+    else await client.logoutRedirect(request);
+  });
 }
-
-export const handleLogin = (loginType = "redirect") => {
-  if (loginType === "popup") {
-    msalInstance.loginPopup(loginRequest).catch((e) => {
-      console.error(`loginPopup failed: ${e}`);
-    });
-  } else if (loginType === "redirect") {
-    msalInstance.loginRedirect(loginRequest).catch((e) => {
-      console.error(`loginRedirect failed: ${e}`);
-    });
-  }
-};
-
-export const handleLogout = (logoutType = "redirect") => {
-  if (logoutType === "popup") {
-    msalInstance.logoutPopup().catch((e: any) => {
-      console.error(`logoutPopup failed: ${e}`);
-    });
-  } else if (logoutType === "redirect") {
-    const logoutRequest = {
-      account: msalInstance.getActiveAccount(),
-      postLogoutRedirectUri: "/",
-    };
-    msalInstance.logoutRedirect(logoutRequest).catch((e) => {
-      console.error(`logoutRedirect failed: ${e}`);
-    });
-  }
-};

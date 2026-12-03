@@ -1,41 +1,28 @@
-'use client'
-import { AccountInfo } from "@azure/msal-browser";
-import { msalInstance } from "./msal";
+"use client";
+
+import type { AccountInfo } from "@azure/msal-browser";
+import { getMsalInstance } from "./msal";
 
 export function getLoggedInUser(): AccountInfo | null {
-    const account: AccountInfo | null = msalInstance?.getActiveAccount();
-    return account;
+  if (typeof window === "undefined") return null;
+  return getMsalInstance().getActiveAccount();
 }
 
 export function getUserClaims(account?: AccountInfo | null): string[] {
-    let userAccount = account;
-    if (!userAccount) {
-        userAccount = getLoggedInUser();
-    }
-
-    return userAccount?.idTokenClaims?.roles as string[] | undefined ?? [];
+  const roles = (account === undefined ? getLoggedInUser() : account)?.idTokenClaims?.roles;
+  return Array.isArray(roles) ? roles.filter((role): role is string => typeof role === "string") : [];
 }
 
 export function isUserAllowed(requiredRole: string, account?: AccountInfo | null, claims?: string[] | null): boolean {
-    let userClaims = claims;
-
-    if (!userClaims) {
-        userClaims = getUserClaims(account);
-    }
-
-    return userClaims ? userClaims.includes(requiredRole) : false;
+  return Boolean(requiredRole) && (claims ?? getUserClaims(account)).includes(requiredRole);
 }
 
 export function extractInitials(name: string | null | undefined): string {
-    if (!name) return '';
-
-    const ignoreList = ["ext"]; // titles to ignore
-
-    return name
-        .split(',')
-        .filter(part => !ignoreList.includes(part.toLowerCase()))
-        .map(part => part.trim())
-        .map(part => part[0])
-        .join('')
-        .toUpperCase();
+  return (name?.split("@")[0] ?? "")
+    .split(/[\s,._-]+/)
+    .filter((part) => part && part.toLowerCase() !== "ext")
+    .slice(0, 2)
+    .map((part) => Array.from(part)[0])
+    .join("")
+    .toUpperCase();
 }
